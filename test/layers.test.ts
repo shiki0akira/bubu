@@ -128,3 +128,28 @@ test('AI 建議靈感排哪裡：只建議不改資料，亂回就請使用者�
   assert.equal(b.store.steps().length, 2);
   assert.ok(b.store.idea(i.id));
 });
+
+test('主推停車後，路上的下一個補上主推，而且只有一個', () => {
+  const b = fresh();
+  const [a, k] = add(b, 'A', 'B', 'C');
+  b.store.updateProject(a.id, { role: 'parked' });
+  const roles = () => b.overview().projects.filter(p => p.role === 'main').map(p => p.id);
+  assert.deepEqual(roles(), [k.id]);
+  b.store.updateProject(k.id, { role: 'keep' });
+  assert.equal(roles().length, 1);
+});
+
+test('靈感確定要做：路上滿了就排第一個，或換掉一個，主推不會被新點子搶走', () => {
+  const b = fresh();
+  const [a, k] = add(b, 'A', 'B', 'C', 'D');
+  const q = b.tryIdea(b.addIdea('天氣網站').id);
+  assert.equal(q.role, 'parked');
+  assert.equal(b.overview().queue[0].projectId, q.id);
+  const n = b.tryIdea(b.addIdea('記帳網站 可以拍照').id, { name: '記帳', swap: a.id });
+  assert.equal(n.name, '記帳');
+  assert.equal(b.store.project(n.id)!.planDoc, '記帳網站 可以拍照');
+  assert.equal(b.store.project(n.id)!.role, 'keep');
+  assert.equal(b.store.project(a.id)!.role, 'parked');
+  assert.equal(b.store.project(k.id)!.role, 'main');
+  assert.equal(b.store.ideas().length, 0);
+});

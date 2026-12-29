@@ -1,15 +1,14 @@
 // 步步儀表板：資料都從本機服務 /api 拿。首頁只回答一件事：今天做什麼。
 const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
-const ROLE = { main: '主線', keep: '維持', parked: '停車中' };
+const ROLE = { main: '主推', keep: '維持', parked: '停車中' };
 const SRC = { git: 'commit', notion: 'Notion', step: '小步', manual: '手動', milestone: '過關', claude: 'Claude' };
 
 const WEB = !!window.bubuApi;                // 線上試用版：沒有本機服務，資料在瀏覽器裡（web/）
 let S = null;                              // /api/state
-let page = { v: 'today' };                 // v：today map park review set plan proposal；id：專案（只有 plan、proposal 用）
-let drawer = null;                         // 右側抽屜打開的專案 id
+let page = { v: 'today' };                 // v：today map park review set project plan proposal；id：專案（後三個用）
 let skipDecision = false;                  // 今天先不處理到期的檢查點
 const qs = new URLSearchParams(location.search);
-{ const v = qs.get('v') === 'home' ? 'map' : qs.get('v'); if (['map', 'park', 'review', 'set'].includes(v)) page = { v }; }
+{ const v = qs.get('v') === 'home' ? 'map' : qs.get('v'); if (['map', 'park', 'review', 'set'].includes(v)) page = { v }; else if (['project', 'plan', 'proposal'].includes(v) && qs.get('id')) page = { v, id: qs.get('id') }; }
 
 /* ---------- API ---------- */
 async function api(method, path, body) {
@@ -19,8 +18,11 @@ async function api(method, path, body) {
   if (!res.ok) throw new Error(data.error || '出錯了');
   return data;
 }
-async function act(method, path, body, msg) {
-  try { const r = await api(method, path, body); if (msg) toast(msg); await refresh(); return r; } catch (e) { toast(e.message); return null; }
+/** 存資料一件一件來，連點才不會互相蓋掉。body 給函式的話，輪到時才用最新的 S 算。 */
+let queue = Promise.resolve();
+const act = (...a) => (queue = queue.then(() => save(...a)));
+async function save(method, path, body, msg) {
+  try { const r = await api(method, path, typeof body === 'function' ? body() : body); if (msg) toast(msg); await refresh(); return r; } catch (e) { toast(e.message); return null; }
 }
 async function refresh() { S = await api('GET', '/state'); render(); }
 
@@ -72,7 +74,7 @@ function renderToday(root) {
     h('p', { class: 'why' }, WEB ? '放進一個專案，就能排出它自己的地圖，每天只做一小步。' : '放進專案，丟一份計畫或寫兩句想法，AI 會幫你畫出這個專案自己的地圖。'), h('div', { class: 'acts' }, btn('放進第一個專案', addProjectSheet), WEB && btn('先看範例', () => act('POST', '/demo', {}, '這些是範例，隨便按沒關係'), 'o')),
     WEB && h('p', { class: 'mu sm', style: 'margin-top:18px' }, '線上試用版：不用註冊，資料只存在你這個瀏覽器，別人看不到。')));
   if (S.lastOpenGap >= 3) root.append(h('p', { style: 'margin-bottom:16px' }, `歡迎回來。隔了 ${S.lastOpenGap} 天沒關係，你停在下面這一步，接著走就好。`));
-  root.append(h('div', { class: 'stack day' }, ...[focusCard(), restOfDay(), ...dayLog()].filter(Boolean)));
+  root.append(h('div', { class: 'stack day' }, ...[switcher(), focusCard(), ...dayLog()].filter(Boolean)));
 }
 function focusCard() {
   const d = toDate(S.today), date = `${d.getMonth() + 1} 月 ${d.getDate()} 日 週${WEEK[d.getDay()]}`;
@@ -85,29 +87,28 @@ function focusCard() {
   const sg = S.suggestion, p = sg && P(sg.projectId);
   if (!p) return card('今天', '路上沒有專案', h('p', { class: 'why' }, '專案都停著。想動哪一個，就從排隊的第一個開始。'), h('div', { class: 'acts' }, btn('去看看', () => go('map'))));
   if (!S.day.picked && active().length > 1) return card('先選好再開始', '今天想推哪個專案？', h('p', { class: 'mu' }, '可以選兩個，會一件一件來。建議的先幫你勾好了。'), picker('就這樣開始'));
-  if (S.day.allDone) return card('今天', '今天選的都做完了', h('p', { class: 'why' }, '到這裡就可以收工。還有力氣的話，再挑一件。'), h('div', { class: 'acts' }, btn(`${p.name} 再做一件`, () => act('POST', '/pick', { projectId: p.id }), 'o'), active().length > S.day.items.length && btn('加另一個專案', pickSheet, 'o')));
+  if (S.day.allDone) return card('今天', '今天選的都做完了', h('p', { class: 'why' }, '到這裡就可以收工。還有力氣的話，再挑一個接著做。'), h('div', { class: 'acts' }, active().map(q => btn(`${q.name} 再做一步`, () => act('POST', '/pick', { projectId: q.id }), 'o'))));
   // 3. 現在做的這一件
-  const cp = p.checkpoint, label = S.day.items.length > 1 ? `今天選了 ${S.day.items.length} 個，現在做 ${p.name}` : `現在做 ${p.name}`;
-  const more = active().length > 1 && link('改今天的安排', pickSheet);
+  const cp = p.checkpoint, at = p.map.findIndex(isNow), label = sg.step && at >= 0 ? `第 ${at + 1}／${p.map.length} 關：${cp.title}` : nowText(p);
   if (!sg.step) {
     // 還沒同意整張地圖，也可以先做提案的第一步
     const first = draftStep(p);
     if (first) return card(label, first.text, first.note && h('p', { class: 'start' }, h('span', { class: 'mu' }, '從這裡開始：'), first.note),
       h('p', { class: 'why' }, 'AI 提案的一步。整張地圖有空再看，先做這步也可以。'),
-      h('div', { class: 'acts' }, btn('好，做這個', () => act('POST', `/projects/${p.id}/first-step`, { ...first, ai: true }, '開始吧')), btn('我卡住了', () => stuckSheet(p), 'o'), more));
+      h('div', { class: 'acts' }, btn('好，做這個', () => act('POST', `/projects/${p.id}/first-step`, { ...first, ai: true }, '開始吧')), btn('我卡住了', () => stuckSheet(p), 'o')), upNext(p, first.text));
     // 沒有提案：從這一關還沒做到的標準，寫一個今天做得完的大小
     const todo = cp?.criteria.find(c => !c.ok), t = field({ placeholder: '例如：寫好一篇 Threads 草稿', 'aria-label': '今天做哪一小塊' });
     if (todo) return card(label, todo.t, h('p', { class: 'why', style: 'margin-bottom:0' }, '這一關還沒做到的。今天先做哪一小塊？'),
       h('div', { class: 'inline', style: 'margin-bottom:28px' }, t, btn('就做這個', () => t.value.trim() ? act('POST', `/projects/${p.id}/first-step`, { text: t.value.trim() }, '開始吧') : toast('寫一小塊就好'))),
-      h('div', { class: 'acts' }, btn('讓 AI 幫我拆', () => go('plan', p.id), 'o'), btn('我卡住了', () => stuckSheet(p), 'o'), more));
+      h('div', { class: 'acts' }, btn('讓 AI 幫我拆', () => go('plan', p.id), 'o'), btn('我卡住了', () => stuckSheet(p), 'o')));
     return card(label, '還沒有下一步', h('p', { class: 'why' }, hasPlan(p) ? '這一關的小步做完了。可以去檢查這一關，或再拆幾步。' : '丟一份計畫給 AI，它會畫出這個專案的地圖，拆好第一關的小步。'),
-      h('div', { class: 'acts' }, btn('讓 AI 規劃', () => go('plan', p.id)), btn('我卡住了', () => stuckSheet(p), 'o'), more));
+      h('div', { class: 'acts' }, btn('讓 AI 規劃', () => go('plan', p.id)), btn('我卡住了', () => stuckSheet(p), 'o')));
   }
   const st = sg.step;
   return card(label, st.text,
     st.note && h('p', { class: 'start' }, h('span', { class: 'mu' }, '從這裡開始：'), st.note),
-    h('p', { class: 'why' }, cp && `做完會離「${cp.title}」更近一點，${dueText(p)}。`),
-    h('div', { class: 'acts' }, btn('做完了', () => act('POST', `/steps/${st.id}/done`, null, '記下了，又前進一步')), btn('我卡住了', () => stuckSheet(p, st), 'o'), link('複製給 AI 一起做', () => copyPrompt(p, st)), more));
+    h('p', { class: 'why' }, cp && `做完就離過關更近一點，${dueText(p)}。`),
+    h('div', { class: 'acts' }, btn('做完了', () => act('POST', `/steps/${st.id}/done`, null, '記下了，又前進一步')), btn('我卡住了', () => stuckSheet(p, st), 'o'), link('複製給 AI 一起做', () => copyPrompt(p, st))), upNext(p, st.text));
 }
 const draftStep = p => { const did = new Set(p.steps.filter(s => s.doneDate).map(s => s.text)); return p.proposal?.steps.find(s => !did.has(s.text)); };
 /** 這個專案接下來要做的那一件，選專案時看得到自己在選什麼。 */
@@ -121,7 +122,6 @@ function picker(label) {
   } }, h('span', { class: 'box' }, on.has(p.id) ? '✓' : ''), h('span', { class: 'pk' }, h('b', {}, p.name), h('span', {}, todoText(p)), h('span', { class: 'mu sm' }, `${ROLE[p.role]}，${pulse(p)}`)))),
   h('div', { class: 'acts', style: 'margin-top:22px' }, btn(label, () => on.size ? act('POST', '/pick', { projectIds: active().filter(p => on.has(p.id)).map(p => p.id) }) : toast('至少選一個'))));
 }
-function pickSheet() { sheet(h('h2', { style: 'margin-bottom:8px' }, '今天要推哪幾個？'), picker('存起來')); }
 function copyPrompt(p, st) {
   const cp = p.checkpoint;
   navigator.clipboard.writeText([`我正在做「${p.name}」${p.url ? `（${p.url}）` : ''}。`, cp && `這一關的目標：${cp.title}。完成標準：${cp.criteria.map(c => c.t).join('；')}。`,
@@ -130,11 +130,20 @@ function copyPrompt(p, st) {
 }
 const seg = p => h('div', { class: 'seg' }, (routeOf(p).stops.length ? routeOf(p).stops : [{}]).map(c => h('i', { class: c.status || '' })));
 const nowText = p => { const { stops } = routeOf(p), i = stops.findIndex(isNow); return i >= 0 ? `第 ${i + 1}／${stops.length} 關：${stops[i].title}` : stops.length ? '這張地圖走完了' : '還沒有地圖'; };
-/** 今天選的其他專案：接著做，也可以先跳過去做。 */
-function restOfDay() {
-  const cur = S.day.allDone ? null : S.suggestion?.projectId, rest = S.day.items.filter(x => x.projectId !== cur);
-  return rest.length > 0 && h('section', { class: 'card' }, h('h3', {}, S.day.allDone ? '今天推了這些' : '今天還選了'), rest.map(x => { const p = P(x.projectId);
-    return h('div', { class: 'li' }, h('div', { class: 'g' }, h('b', { style: 'font-weight:500' }, p.name), h('div', { class: 'mu sm' }, x.done ? '今天這件做完了' : todoText(p))), !x.done && link('先做這個', () => act('POST', '/pick', { projectId: p.id }))); }));
+/** 換專案：路上的專案都在這裡，點哪個就做哪個。✓ 是今天已經做過一步的。 */
+function switcher() {
+  if (!S.day.picked || active().length < 2) return null;
+  const cur = S.day.allDone ? null : S.suggestion?.projectId;
+  return h('div', { class: 'pick', role: 'group', 'aria-label': '現在做哪個專案' }, h('span', { class: 'mu sm' }, '現在做'), active().map(p => { const done = S.day.items.find(x => x.projectId === p.id)?.done;
+    return h('button', { class: 'chip' + (p.id === cur ? ' on' : ''), 'aria-pressed': String(p.id === cur), onclick: () => { skipDecision = true; if (p.id !== cur) act('POST', '/pick', { projectId: p.id }); else render(); } }, done ? `✓ ${p.name}` : p.name); }));
+}
+/** 做完這步之後還有哪些，最多先看 3 個。先做後面的也可以，直接打勾。 */
+function upNext(p, cur) {
+  const draft = !p.nextStep && !!p.proposal, did = new Set(p.steps.filter(s => s.doneDate).map(s => s.text));
+  const all = (draft ? p.proposal.steps.filter(s => !did.has(s.text)) : p.steps.filter(s => !s.doneDate)).filter(s => s.text !== cur), own = s => ['manual', 'idea', 'ai'].includes(s.source);
+  return h('div', { class: 'up' }, h('h3', {}, all.length ? '做完這步，接下來' : '這是最後一個小步'), !all.length && h('p', { class: 'mu sm' }, '做完就來看看這一關過了沒，或再拆幾步。'),
+    all.slice(0, 3).map(s => h('div', { class: 'li' }, h('button', { class: 'box', 'aria-label': `完成：${s.text}`, onclick: () => draft ? approveSheet(p, { step: s.text }) : finishStep(s) }), h('span', { class: 'g' }, s.text), !draft && own(s) && link('先做這步', () => act('POST', `/steps/${s.id}/first`, null, '換成這一步了')))),
+    h('div', { style: 'margin-top:12px' }, link(all.length > 3 ? `還有 ${all.length - 3} 步，看整條路` : '看整條路', () => { openStop = null; go('project', p.id); })));
 }
 function dayLog() {
   const done = S.projects.flatMap(q => q.recent.filter(x => x.date === S.today).map(x => ({ ...x, name: q.name })));
@@ -192,24 +201,50 @@ function route(p, onStop, sel) {
     stops.slice(fold).map((c, i) => stop(c.id, c.status, c.status === 'passed' ? '✓' : String(fold + i + 1), c.title, stopText(c), () => onStop(c.id, c))),
     stop('goal', 'goal', '★', p.purpose || '為什麼想做它？', p.purpose ? '你的初衷' : '點這裡寫一句', () => purposeSheet(p)));
 }
-/** 點開一站：怎樣算做到；現在這一站再加上接下來的小步。 */
+/** 可以打勾的一行。整行都能點，不用瞄準方框。 */
+const tick = (ok, text, onclick, ...sub) => h('button', { class: 'chk' + (ok ? ' ok' : ''), 'aria-pressed': String(ok), onclick }, h('span', { class: 'box' }, ok ? '✓' : ''), h('span', { class: 't' }, text, sub));
+const toggleCriterion = (cp, i) => act('PATCH', `/checkpoints/${cp.id}`, () => ({ criteria: (S.projects.find(p => p.checkpoint?.id === cp.id)?.checkpoint ?? cp).criteria.map((x, j) => j === i ? { ...x, ok: !x.ok } : x) }));
+const finishStep = st => act('POST', `/steps/${st.id}/done`, null, '記下了，又前進一步');
+/** 點開一站：現在這一站可以直接打勾，先看小步，再看怎樣算過關。 */
 function stopPanel(p, c) {
-  const { draft } = routeOf(p), todo = draft ? p.proposal.steps : p.steps.filter(s => !s.doneDate), more = todo.length - 3;
+  const { draft } = routeOf(p), dot = x => h('div', { class: 'li' }, h('span', { class: 'g' }, x.t));
+  if (!isNow(c)) return h('div', { class: 'panel' }, h('h3', {}, c.status === 'passed' ? '走過了' : '走到這裡，要做到'), c.criteria.map(dot),
+    h('p', { class: 'mu sm', style: 'margin-top:10px' }, c.status === 'passed' ? (c.decidedAt ? `${md(c.decidedAt)} 過關` : '規劃前就做到了') : '小步等走到這一站再拆，現在不用想。'));
+  const did = new Set(p.steps.filter(s => s.doneDate).map(s => s.text)), todo = draft ? p.proposal.steps.filter(s => !did.has(s.text)) : p.steps.filter(s => !s.doneDate), more = todo.length - 4;
+  const all = !draft && c.criteria.length > 0 && c.criteria.every(x => x.ok);
   return h('div', { class: 'panel' }, h('div', { class: 'cols' },
-    h('div', {}, h('h3', {}, '怎樣算做到'), c.criteria.map(x => h('div', { class: 'chk' + (x.ok ? ' ok' : '') }, h('span', { class: 'box' }, x.ok ? '✓' : ''), h('span', { class: 't' }, x.t))), !c.criteria.length && h('p', { class: 'mu' }, '還沒寫')),
-    isNow(c) ? h('div', {}, h('h3', {}, '接下來的小步'), todo.slice(0, 3).map(s => h('div', { class: 'li' }, h('span', { class: 'g' }, s.text))), !todo.length && h('p', { class: 'mu', style: 'margin:8px 0' }, '還沒有小步'), h('div', { class: 'acts', style: 'margin-top:12px' }, btn(more > 0 ? `看全部 ${todo.length} 步` : '打開專案', () => go(draft ? 'proposal' : 'project', p.id), 'o s')))
-      : h('div', {}, h('h3', {}, c.status === 'passed' ? '走過了' : '還沒走到'), h('p', { class: 'mu', style: 'margin-top:8px' }, c.status === 'passed' ? (c.decidedAt ? `${md(c.decidedAt)} 過關` : '規劃前就做到了') : '小步等走到這一站再拆，現在不用想。'))));
+    h('div', {}, h('h3', {}, '一步一步來'), todo.slice(0, 4).map((s, i) => tick(false, `${i + 1}. ${s.text}`, () => draft ? approveSheet(p, { step: s.text }) : finishStep(s), i === 0 && s.note && h('span', { class: 'mu sm', style: 'display:block' }, s.note))),
+      !todo.length && h('p', { class: 'mu', style: 'margin:8px 0' }, '還沒有小步'), (more > 0 || !todo.length) && h('div', { style: 'margin-top:12px' }, link(more > 0 ? `還有 ${more} 步` : '去加一步', () => go(draft ? 'proposal' : 'project', p.id)))),
+    h('div', {}, h('h3', {}, '做到這些，就過關'), c.criteria.map((x, i) => tick(x.ok, x.t, () => draft ? approveSheet(p, { criterion: x.t }) : toggleCriterion(c, i))), !c.criteria.length && h('p', { class: 'mu' }, '還沒寫'),
+      all && h('div', { class: 'acts', style: 'margin-top:14px' }, btn('都做到了，來過關', () => decideSheet(p), 's')))));
+}
+const saveMap = (p, m) => api('POST', `/projects/${p.id}/map`, m);
+/** 在還沒同意的提案上打勾：先問要不要用這張地圖，同意後順便把剛才那一項勾起來。 */
+function approveSheet(p, hit) {
+  const yes = btn('用這張地圖，並打勾', async () => {
+    yes.disabled = true;
+    try {
+      await saveMap(p, { ...p.proposal, purpose: p.purpose });
+      S = await api('GET', '/state');
+      const now = P(p.id), st = hit.step && now.steps.find(x => !x.doneDate && x.text === hit.step), i = hit.criterion ? now.checkpoint.criteria.findIndex(x => x.t === hit.criterion && !x.ok) : -1;
+      if (st) return finishStep(st);
+      if (i >= 0) return toggleCriterion(now.checkpoint, i);
+      render();
+    } catch (e) { toast(e.message); refresh().catch(() => {}); }
+  });
+  sheet(h('h2', {}, '要用這張地圖嗎？'), h('p', { style: 'margin-top:8px' }, '這條路還是提案，用了才能打勾。'), h('p', { class: 'mu sm', style: 'margin-top:6px' }, '會換掉你現在還沒過的關卡。做過的紀錄都會留著，之後也還能改。'),
+    h('div', { class: 'acts', style: 'margin-top:18px' }, yes, btn('先看一遍', () => go('proposal', p.id), 'o')));
 }
 function lane(p) {
-  const { stops, draft } = routeOf(p), k = stops.findIndex(isNow), sel = openStop?.id === p.id ? openStop.key : null, c = stops.find(x => x.id === sel);
+  const { stops, draft } = routeOf(p), k = stops.findIndex(isNow), sel = openStop?.id === p.id ? openStop.key : stops[k]?.id ?? null, c = stops.find(x => x.id === sel);
   const next = p.nextStep ?? draftStep(p);
   return h('section', { class: 'lane card' },
     h('div', { class: 'row' }, h('div', { class: 'acts' }, h('h2', {}, p.name), roleTag(p), draft && h('span', { class: 'tag doc' }, '提案，還沒同意'), h('span', { class: 'mu sm' }, k >= 0 ? `第 ${k + 1} 關，共 ${stops.length} 關` : stops.length ? '走完了' : '')),
-      h('div', { class: 'acts' }, draft ? btn('看過再決定', () => go('proposal', p.id), 's') : link(hasPlan(p) ? '重新規劃' : '讓 AI 規劃這張地圖', () => go('plan', p.id)), link('打開專案', () => go('project', p.id)))),
-    route(p, key => { openStop = sel === key ? null : { id: p.id, key }; render(); }, sel),
+      h('div', { class: 'acts' }, draft ? btn('看一遍再決定', () => go('proposal', p.id), 's') : link(hasPlan(p) ? '重新規劃' : '讓 AI 規劃這張地圖', () => go('plan', p.id)), link('打開專案', () => go('project', p.id)))),
+    route(p, key => { openStop = { id: p.id, key: sel === key ? null : key }; render(); }, sel),
     c ? stopPanel(p, c) : next && h('p', { class: 'next' }, h('span', { class: 'mu' }, '下一步：'), next.text));
 }
-/** 維持的專案：只留名字、走到哪、哪天檢查，點了從抽屜看整條路。 */
+/** 維持的專案：只留名字、走到哪、哪天檢查，點了進到它自己的頁面。 */
 function laneRow(p) {
   return h('button', { class: 'card lrow', onclick: () => go('project', p.id) }, h('b', {}, p.name), seg(p), h('span', { class: 'one' }, nowText(p)), h('span', { class: 'mu sm' }, p.checkpoint ? dueText(p) : ''), h('span', { class: 'mu', 'aria-hidden': 'true' }, '›'));
 }
@@ -232,35 +267,35 @@ function renderMap(root) {
 /* ---------- 專案 ---------- */
 function renderProject(root, p) {
   const cp = p.checkpoint;
-  root.append(h('div', { class: 'head' }, h('div', { class: 'acts' }, h('h1', {}, p.name), roleTag(p), p.url && h('a', { class: 'link sm', href: /^https?:/.test(p.url) ? p.url : 'https://' + p.url, target: '_blank', rel: 'noopener' }, '開網站')),
-    h('div', { class: 'acts' }, p.proposal && btn('看 AI 的提案', () => go('proposal', p.id), 's'), btn(hasPlan(p) ? '重新規劃' : '讓 AI 規劃', () => go('plan', p.id), 'o s'), btn('專案設定', () => editProjectSheet(p), 'o s'))));
-  root.append(h('div', { class: 'card rbox', style: 'margin-bottom:14px' }, p.proposal && h('p', { class: 'mu sm' }, '這是 AI 提案的路，還沒同意。下面是你現在的進度。'), route(p, (key, c) => c ? tileSheet(c) : (openStop = openStop ? null : { id: p.id, key }, render()), openStop?.id === p.id && openStop.key === 'fold' ? 'fold' : null)));
+  root.append(h('div', { style: 'margin-bottom:10px' }, link('‹ 所有專案', () => go('map'))), h('div', { class: 'head' }, h('div', { class: 'acts' }, h('h1', {}, p.name), roleTag(p), p.url && h('a', { class: 'link sm', href: /^https?:/.test(p.url) ? p.url : 'https://' + p.url, target: '_blank', rel: 'noopener' }, '開網站')),
+    h('div', { class: 'acts' }, p.proposal && btn('看 AI 的提案', () => go('proposal', p.id), 's'), (cp || p.map.length > 0) && btn(hasPlan(p) ? '重新規劃' : '讓 AI 規劃', () => go('plan', p.id), 'o s'), btn('專案設定', () => editProjectSheet(p), 'o s'))));
+  if (routeOf(p).stops.length) root.append(h('div', { class: 'card rbox', style: 'margin-bottom:14px' }, p.proposal && h('p', { class: 'mu sm' }, '這是 AI 提案的路，還沒同意。下面是你現在的進度。'), route(p, (key, c) => c ? tileSheet(c) : (openStop = openStop ? null : { id: p.id, key }, render()), openStop?.id === p.id && openStop.key === 'fold' ? 'fold' : null)));
 
   const now = h('section', { class: 'card' });
   if (cp) {
     now.append(h('div', { class: 'row' }, h('h2', {}, cp.title), h('span', { class: 'mu sm' }, cp.due ? `${md(cp.due)}，${dueText(p)}` : dueText(p))), h('p', { class: 'mu sm', style: 'margin:4px 0 6px' }, '做到了就自己勾，AI 和流量數字都不會替你打分數。'),
-      ...cp.criteria.map((c, i) => h('button', { class: 'chk' + (c.ok ? ' ok' : ''), 'aria-pressed': String(c.ok), onclick: () => act('PATCH', `/checkpoints/${cp.id}`, { criteria: cp.criteria.map((x, j) => j === i ? { ...x, ok: !x.ok } : x) }) }, h('span', { class: 'box' }, c.ok ? '✓' : ''), h('span', { class: 't' }, c.t))));
+      ...cp.criteria.map((c, i) => tick(c.ok, c.t, () => toggleCriterion(cp, i))));
     const views = p.metrics.filter(m => m.key === 'views');
     if (views.length) { const last = views.slice(-30), max = Math.max(1, ...last.map(m => m.value));
       now.append(h('details', { style: 'margin-top:14px' }, h('summary', {}, '看流量當參考'), h('p', { class: 'sm', style: 'margin-top:8px' }, `最近 7 天瀏覽 ${views.slice(-7).reduce((a, m) => a + m.value, 0).toLocaleString()}`), h('div', { class: 'spark' }, last.map(m => h('i', { style: `height:${m.value / max * 100}%`, title: `${md(m.date)}：${m.value}` }))))); }
     now.append(h('div', { class: 'acts', style: 'margin-top:18px' }, btn('檢查這一關', () => decideSheet(p)), btn('修改', () => cpEditSheet(p), 'o')));
   } else now.append(h('h2', {}, p.map.length ? '這張地圖走完了' : '還沒有地圖'), h('p', { class: 'mu', style: 'margin:6px 0 16px' }, p.map.length ? '接下來想往哪裡去？可以依現在的狀況再規劃一段。' : '丟一份計畫或寫幾句想法，AI 會畫出這個專案自己的路。'),
-    h('div', { class: 'acts' }, btn('讓 AI 規劃', () => go('plan', p.id)), btn('自己訂下一關', () => cpEditSheet(p), 'o')));
+    h('div', { class: 'acts' }, btn('讓 AI 規劃', () => go('plan', p.id)), btn('自己訂下一關', () => cpEditSheet(p), 'o'), !p.map.length && !p.proposal && link(p.purpose ? '改初衷' : '為什麼想做它？', () => purposeSheet(p))));
 
   const todo = p.steps.filter(s => !s.doneDate), inp = field({ placeholder: '加一小步', onkeydown: e => { if (e.key === 'Enter' && !e.isComposing) add(); } });
   const add = () => { const t = inp.value.trim(); if (t) act('POST', '/steps', { projectId: p.id, text: t }); };
   const own = s => ['manual', 'idea', 'ai'].includes(s.source);
   const stepRow = s => h('div', { class: 'li' }, h('button', { class: 'box', 'aria-label': `完成：${s.text}`, onclick: () => act('POST', `/steps/${s.id}/done`, null, '記下了，又前進一步') }), h('div', { class: 'g' }, s.text, s.note && h('div', { class: 'mu sm' }, s.note)),
     own(s) && s !== todo[0] && link('先做', () => act('POST', `/steps/${s.id}/first`, null, '排到最前面了')), own(s) ? link('刪掉', () => act('DELETE', `/steps/${s.id}`)) : h('span', { class: 'tag' }, s.source === 'backlog' ? 'BACKLOG' : 'Notion'));
-  const steps = h('section', { class: 'card' }, h('div', { class: 'row' }, h('h2', {}, '小步'), link('我卡住了', () => stuckSheet(p, todo[0]))), todo.slice(0, 5).map(stepRow), !todo.length && h('p', { class: 'mu', style: 'margin-top:8px' }, '還沒有小步'),
+  const steps = h('section', { class: 'card' }, h('div', { class: 'row' }, h('h2', {}, '一步一步來'), link('我卡住了', () => stuckSheet(p, todo[0]))), todo.slice(0, 5).map(stepRow), !todo.length && h('p', { class: 'mu', style: 'margin-top:8px' }, '還沒有小步'),
     todo.length > 5 && h('details', { style: 'margin-top:10px' }, h('summary', {}, `還有 ${todo.length - 5} 個`), todo.slice(5).map(stepRow)), h('div', { class: 'inline' }, inp, btn('加', add, 'o')));
 
   const note = field({ placeholder: '補記一筆' });
   const log = h('section', { class: 'card' }, h('div', { class: 'row' }, h('h2', {}, '最近 7 天'), h('div', { class: 'dots', title: `動了 ${p.activeDays} 天` }, p.week.map(d => h('i', { class: d.count ? 'on' : '', title: `${md(d.date)}：${d.count} 件` })))),
     !p.recent.length && h('p', { class: 'mu', style: 'margin-top:8px' }, '這週還沒有紀錄'), p.recent.slice(0, 6).map(x => h('div', { class: 'li sm' }, h('span', { class: 'd num' }, md(x.date)), h('span', { class: 'g' }, x.text), link('不算', () => act('DELETE', `/progress/${x.id}`)))),
     p.recent.length > 6 && h('p', { class: 'mu sm' }, `還有 ${p.recent.length - 6} 件`), h('div', { class: 'inline' }, note, btn('記', () => note.value.trim() && act('POST', '/progress', { projectId: p.id, text: note.value.trim() }, '記下了'), 'o')));
-  const role = h('div', { class: 'acts', style: 'padding:0 6px' }, p.role === 'parked' && btn('開回地圖', () => activate(p), 's'), p.role === 'keep' && link('設成主線', () => act('PATCH', `/projects/${p.id}`, { role: 'main' })), p.role === 'main' && link('改成維持', () => act('PATCH', `/projects/${p.id}`, { role: 'keep' })), p.role !== 'parked' && link('先停車', () => parkSheet(p)));
-  root.append(h('div', { class: 'cols' }, h('div', { class: 'stack' }, now, steps), h('div', { class: 'stack' }, log, role)));
+  const role = h('div', { class: 'acts', style: 'padding:0 6px' }, p.role === 'parked' && btn('開回地圖', () => activate(p), 's'), p.role === 'keep' && link('設成主推', () => act('PATCH', `/projects/${p.id}`, { role: 'main' })), p.role !== 'parked' && link('先停車', () => parkSheet(p)));
+  root.append(h('div', { class: 'cols' }, h('div', { class: 'stack' }, cp ? [steps] : [now, steps]), h('div', { class: 'stack' }, cp && now, log, role)));
 }
 function tileSheet(c) {
   sheet(h('h2', {}, c.title), h('p', { class: 'mu sm', style: 'margin:6px 0 10px' }, c.status === 'passed' ? (c.decidedAt ? `${md(c.decidedAt)} 走過` : '規劃前就走過了') : c.status === 'planned' ? `預計 ${md(c.due) || '還沒訂日期'}，走到了再調整就好` : `現在這一關${c.started ? `，${md(c.started)} 開始` : ''}`),
@@ -303,35 +338,52 @@ function renderPlan(root, p) {
       h('section', { style: 'padding:8px 6px' }, h('h3', {}, 'AI 會做的事'), h('p', { style: 'margin:6px 0 18px' }, WEB ? '線上試用版沒有接 AI。可以先用範本自己改，或把提示詞貼給你自己的 AI，再把回答貼回來。' : '讀你的文件、最近的 commit 和做完的步驟，畫出 3～6 個這個專案自己的里程碑，再把第一關拆成小步。'),
         h('h3', {}, '你決定的事'), h('p', { style: 'margin:6px 0 18px' }, '每個里程碑都可以改、可以刪。按下同意之前，現在的地圖不會變。'), h('h3', {}, '資料去哪裡'), h('p', { style: 'margin-top:6px' }, WEB ? '留在你這個瀏覽器裡。只有你自己複製給 AI 的內容才會出去。' : '你選的文件和最近的進度，會透過你電腦上的 Claude Code 傳給你自己的 Claude 帳號。'))));
 }
+/** 看提案：一次只看一件事。1 這條路對嗎 → 2 現在這一關怎麼走 → 3 為什麼想做它。 */
 function renderProposal(root, p) {
-  const m = structuredClone(p.proposal), box = h('div', { class: 'stack' }), stepBox = h('div', {});
-  const auto = (rows, val, on, ph) => field({ rows, class: 'field bare', placeholder: ph, oninput: e => on(e.target.value) }, val);
-  const draw = () => box.replaceChildren(...m.milestones.map((x, i) => x.done ? h('div', { class: 'row', style: 'padding:0 24px' }, h('span', {}, h('span', { class: 'num mu', style: 'margin-right:16px' }, String(i + 1).padStart(2, '0')), x.title), h('span', { class: 'acts' }, h('span', { class: 'mu sm' }, '已經做到'), link('還沒做到', () => { x.done = false; draw(); }), link('刪掉', () => { m.milestones.splice(i, 1); draw(); }))) : h('section', { class: 'card ms' }, h('span', { class: 'num mu', style: 'padding-top:6px' }, String(i + 1).padStart(2, '0')),
-    h('div', {}, field({ class: 'field bare', style: 'font-size:18px;font-weight:500', 'aria-label': '里程碑名稱', oninput: e => { x.title = e.target.value; } }, x.title), auto(Math.max(2, x.criteria.length), x.criteria.join('\n'), v => { x.criteria = lines(v); }, '怎樣算做到，一行一個'),
-      x.basis ? h('span', { class: 'tag doc', style: 'white-space:normal;border-radius:10px;display:inline-block' }, `你寫的：「${x.basis}」`) : h('span', { class: 'tag' }, WEB ? '建議的，改成你的' : 'AI 推測的，看看對不對')),
-    field({ type: 'date', 'aria-label': '檢查日', oninput: e => { x.due = e.target.value || null; } }, x.due),
-    h('span', { style: 'padding-top:8px' }, link('刪掉', () => { m.milestones.splice(i, 1); draw(); })))));
-  const drawSteps = () => stepBox.replaceChildren(...m.steps.map((x, i) => h('div', { class: 'li' }, h('div', { class: 'g' }, field({ class: 'field bare', 'aria-label': '小步', oninput: e => { x.text = e.target.value; } }, x.text), h('div', { class: 'mu sm' }, x.note)), link('刪掉', () => { m.steps.splice(i, 1); drawSteps(); }))));
-  draw(); drawSteps();
-  const purpose = field({ rows: 2, placeholder: '用你自己的話寫，卡住時會提醒你' }, p.purpose || m.purpose), fb = field({ rows: 3, placeholder: '例如：短片先不做，我想先找朋友試玩' }), out = h('div', {});
+  const did = new Set(p.steps.filter(s => s.doneDate).map(s => s.text)), m = structuredClone(p.proposal), body = h('section', { class: 'card wz' }), nav = h('div', { class: 'row', style: 'margin-top:18px' }), top = h('div', {});
+  m.steps = m.steps.filter(x => !did.has(x.text)); // 做完的就不用再看
+  let at = 0, open = null, seen = false; // open：正在改的那一行；seen：看過初衷那一頁了沒
+  const purpose = field({ rows: 3, 'aria-label': '你為什麼想做它', placeholder: '用你自己的話寫，卡住時會提醒你' }, p.purpose || m.purpose), fb = field({ rows: 3, placeholder: '例如：短片先不做，我想先找朋友試玩' }), out = h('div', {});
+  const now = () => m.milestones.find(x => !x.done), lead = () => at ? m.steps[0] : now();
   const accept = () => {
     const ms = m.milestones.filter(x => x.title.trim());
     if (!ms.some(x => !x.done)) return toast('至少留一個還沒走到的里程碑');
-    api('POST', `/projects/${p.id}/map`, { ...m, purpose: purpose.value.trim(), milestones: ms, steps: m.steps.filter(x => x.text.trim()) }).then(() => { page = { v: 'map' }; drawer = p.id; toast('地圖換好了'); return refresh(); }).catch(e => toast(e.message));
+    saveMap(p, { ...m, purpose: seen ? purpose.value.trim() : p.purpose, // 沒看過的初衷不替他填
+       milestones: ms, steps: m.steps.filter(x => x.text.trim()) }).then(() => { page = { v: 'project', id: p.id }; openStop = null; toast('地圖換好了，從第一步開始'); return refresh(); }).catch(e => toast(e.message));
   };
+  const drop = (list, x) => { list.splice(list.indexOf(x), 1); open = null; draw(); };
+  /** 平常只有一行字，點了才展開來改。 */
+  const line = (x, n, title, foot, ...edit) => h('div', { class: 'wl' + (open === x ? ' on' : '') + (x === lead() ? ' first' : '') }, h('button', { class: 'wh', 'aria-expanded': String(open === x), onclick: () => { open = open === x ? null : x; draw(); } }, h('i', { class: 'dot num' }, String(n)), h('b', {}, title), h('span', { class: 'mu sm' }, foot)), open === x && h('div', { class: 'we' }, edit));
+  const done = () => btn('改好了', () => { open = null; draw(); }, 's');
+  const views = [
+    () => {
+      const past = m.milestones.filter(x => x.done), ahead = m.milestones.filter(x => !x.done);
+      return ['這條路對嗎？', '先看大方向就好。想改哪一關，點它。', past.length > 0 && h('details', { style: 'margin-bottom:12px' }, h('summary', {}, `已經走過 ${past.length} 關`), past.map(x => h('div', { class: 'li sm' }, h('span', { class: 'g' }, x.title), link('還沒做到', () => { x.done = false; draw(); }), link('刪掉', () => drop(m.milestones, x))))),
+        ahead.map((x, i) => line(x, past.length + i + 1, x.title || '（沒有名稱）', i === 0 ? '現在' : md(x.due) || '之後',
+          lb('名稱', field({ oninput: e => { x.title = e.target.value; } }, x.title)), lb('做到這些就過關，一行一個', field({ rows: Math.max(2, x.criteria.length), oninput: e => { x.criteria = lines(e.target.value); } }, x.criteria.join('\n'))), lb('檢查日', field({ type: 'date', oninput: e => { x.due = e.target.value || null; } }, x.due)),
+          h('p', { class: 'mu sm', style: 'margin-top:12px' }, x.basis ? `根據你寫的：「${x.basis}」` : WEB ? '這是範本建議的，改成你的' : '這是 AI 推測的，看看對不對'), h('div', { class: 'acts', style: 'margin-top:12px' }, done(), link('刪掉這一關', () => drop(m.milestones, x)))))];
+    },
+    () => ['這一關，一步一步做', now()?.title ?? '', m.steps.map((x, i) => line(x, i + 1, x.text || '（空白）', i === 0 ? '先做這步' : '',
+      x.note && h('p', { class: 'mu' }, x.note), lb('這一步', field({ oninput: e => { x.text = e.target.value; } }, x.text)), h('div', { class: 'acts', style: 'margin-top:12px' }, done(), link('刪掉這一步', () => drop(m.steps, x))))),
+      !m.steps.length && h('p', { class: 'mu' }, '還沒有小步。用了這張地圖之後，可以自己加。')],
+    () => ['你為什麼想做它？', '可以先空著。卡住的時候，步步會拿這句話提醒你。', purpose, m.questions.length > 0 && h('details', { style: 'margin-top:16px' }, h('summary', {}, `還有 ${m.questions.length} 個只有你能回答的問題`), m.questions.map(q => h('p', { style: 'margin-top:8px' }, q)))],
+  ];
+  const move = n => { at = n; seen ||= n === views.length - 1; open = null; draw(); scrollTo(0, 0); };
+  function draw() {
+    const [t, sub, ...rest] = views[at](), last = at === views.length - 1;
+    top.replaceChildren(h('p', { class: 'mu sm' }, `「${p.name}」的地圖提案，${at + 1} / ${views.length}`), h('h1', { style: 'margin-top:4px' }, t), sub && h('p', { class: 'mu', style: 'margin:8px 0 18px' }, sub));
+    body.replaceChildren(...rest.flat().filter(Boolean));
+    nav.replaceChildren(at ? btn('上一步', () => move(at - 1), 'o') : h('span', {}), h('div', { class: 'acts' }, !last && link('不用看了，直接用', accept), last ? btn('用這張地圖', accept) : btn('下一步', () => move(at + 1))));
+  }
   const again = btn('照這個重新規劃', async () => {
     if (!fb.value.trim()) return toast('寫一下想改哪裡');
     again.disabled = true; const w = waiting(WEB ? '等你選一種方式' : '正在照你說的改'); out.replaceChildren(w.el);
     try { await api('POST', `/projects/${p.id}/plan`, { feedback: fb.value.trim() }); S = await api('GET', '/state'); if (out.isConnected) { render(); scrollTo(0, 0); } else toast('改好了'); }
     catch (e) { again.disabled = false; out.replaceChildren(aiError(e)); } finally { w.stop(); }
   }, 'o');
-  root.append(link(`回到 ${p.name}`, () => go('project', p.id)), h('div', { class: 'head', style: 'margin-top:10px' }, h('div', { style: 'max-width:720px' }, h('h1', {}, `「${p.name}」的地圖提案`), h('p', { class: 'mu', style: 'margin-top:8px' }, m.summary)),
-    h('div', { class: 'acts' }, btn('用這張地圖', accept), btn('不要這份', () => { page = { v: 'map' }; drawer = p.id; act('DELETE', `/projects/${p.id}/plan`); }, 'o'))),
-    h('div', { class: 'cols' }, box, h('div', { class: 'stack' },
-      m.questions.length > 0 && h('section', { class: 'card', style: 'background:var(--ors);border-color:var(--ors)' }, h('h2', {}, '只有你能回答'), m.questions.map(q => h('p', { style: 'margin-top:10px' }, q))),
-      h('section', { class: 'card' }, h('h2', {}, '你為什麼想做它'), h('div', { style: 'margin-top:10px' }, purpose)),
-      h('section', { class: 'card' }, h('h2', {}, '第一關的小步'), stepBox),
-      h('section', { class: 'card' }, h('h2', {}, '哪裡不對？'), h('div', { style: 'margin:10px 0' }, fb), again, out))));
+  draw();
+  root.append(h('div', { class: 'wizard' }, top, body, nav,
+    h('details', { style: 'margin-top:36px' }, h('summary', {}, '整個方向不對？'), h('div', { style: 'margin:12px 0' }, fb), h('div', { class: 'acts' }, again, link('不要這份提案', () => { page = { v: 'map' }; act('DELETE', `/projects/${p.id}/plan`); })), out)));
 }
 
 /* ---------- 檢查點 ---------- */
@@ -357,7 +409,6 @@ function parkSheet(p, fromCheckpoint) {
   const d = field({ type: 'date' }, addDays(S.today, 30)), why = field({ placeholder: '停在哪、為什麼先停（選填）' });
   sheet(h('h2', {}, `「${p.name}」先停車`), h('p', { class: 'mu', style: 'margin-top:6px' }, '地圖和進度都會留著，開回來就接著走。'), lb('哪天回來看', d), lb('留句話給那天的自己', why), h('div', { class: 'acts', style: 'margin-top:16px' }, btn('停車', () => {
     if (!d.value) return toast('選一天回來看');
-    drawer = null;
     act('POST', `/projects/${p.id}/${fromCheckpoint ? 'decide' : 'park'}`, { result: 'parked', review: d.value, note: why.value.trim() }, `停好了，${md(d.value)} 回來看`);
   }), btn('取消', close, 'o')));
 }
@@ -416,13 +467,28 @@ function placeSheet(i) {
 }
 /** 清單太長就先收起來。 */
 const few = (list, n, row) => [list.slice(0, n).map(row), list.length > n && h('details', { style: 'margin-top:10px' }, h('summary', {}, `還有 ${list.length - n} 個`), list.slice(n).map(row))];
+/** 確定要做：有位子就開始；路上滿了，自己選換掉哪個，或排第一個等。 */
+function doIdeaSheet(i) {
+  const name = field({ 'aria-label': '專案名稱' }, i.text), full = active().length >= S.maxActive;
+  const start = async (body, msg) => {
+    if (!name.value.trim()) return toast('寫一下名稱');
+    const p = await act('POST', `/ideas/${i.id}/to-project`, { ...body, name: name.value.trim() }, msg);
+    if (p) go('project', p.id);
+  };
+  const choice = (t, d, onclick) => h('button', { class: 'choice', onclick }, h('b', {}, t), h('span', {}, d));
+  sheet(h('h2', {}, '把它變成專案'), lb('專案名稱', name),
+    full ? [h('p', { style: 'margin-top:18px' }, `路上已經有 ${S.maxActive} 個專案了，要怎麼排？`),
+      choice('先排隊，排第一個', '路上空出位子，下一個就是它', () => start({}, '排在第一個了')),
+      active().slice().reverse().map(a => choice(`換掉「${a.name}」，現在就做`, `「${a.name}」先停車，${md(addDays(S.today, 30))} 再回來看，進度都會留著`, () => start({ swap: a.id }, `開始了，「${a.name}」先停車`)))]
+      : [h('p', { class: 'mu', style: 'margin-top:14px' }, '先試 7 天：做一個小版本，拿給 1 個人看，再決定要不要繼續。'), h('div', { class: 'acts', style: 'margin-top:18px' }, btn('開始做', () => start({}, '開始試，7 天後決定要不要繼續')), btn('再想想', close, 'o'))]);
+}
 function renderPark(root) {
   const fresh = S.ideas.filter(i => !i.projectId).sort((a, b) => a.ready.localeCompare(b.ready)), groups = S.projects.map(p => [p, S.ideas.filter(i => i.projectId === p.id)]).filter(([, l]) => l.length);
   const li = (i, foot, ...acts) => h('div', { class: 'li' }, h('div', { class: 'g' }, i.text, foot && h('div', { class: 'mu sm' }, foot)), acts, link('換地方', () => moveIdea(i)), dropIdea(i));
   root.append(h('div', { class: 'head' }, h('h1', {}, '靈感'), btn('＋ 記靈感', ideaSheet, 'o')));
   root.append(h('div', { class: 'cols' },
-    h('section', { class: 'card' }, h('h2', {}, '新網站的靈感'), h('p', { class: 'mu sm', style: 'margin-top:4px' }, '先放 3 天。到時候還想做，再試 7 天看看。'), !fresh.length && h('p', { class: 'mu', style: 'margin-top:10px' }, '還沒有'),
-      few(fresh, 5, i => i.ready > S.today ? li(i, `${md(i.ready)} 再看`) : li(i, `${md(i.created)} 想到的`, btn(active().length < S.maxActive ? '試 7 天' : '去排隊', () => act('POST', `/ideas/${i.id}/to-project`, null, active().length < S.maxActive ? '開始試，7 天後決定要不要繼續' : '排進隊伍了'), 'o s')))),
+    h('section', { class: 'card' }, h('h2', {}, '新網站的靈感'), h('p', { class: 'mu sm', style: 'margin-top:4px' }, '確定要做就開始，先試 7 天。還不確定，放 3 天再看。'), !fresh.length && h('p', { class: 'mu', style: 'margin-top:10px' }, '還沒有'),
+      few(fresh, 5, i => li(i, i.ready > S.today ? `還不確定的話，${md(i.ready)} 再看` : `${md(i.created)} 想到的，還想做嗎？`, btn('確定要做', () => doIdeaSheet(i), i.ready > S.today ? 'o s' : 's')))),
     h('section', { class: 'card' }, h('h2', {}, '專案裡的靈感'), h('p', { class: 'mu sm', style: 'margin-top:4px' }, '過關的時候會拿出來，現在不用處理。'), !groups.length && h('p', { class: 'mu', style: 'margin-top:10px' }, '還沒有'),
       groups.map(([p, l]) => h('details', { style: 'margin-top:12px' }, h('summary', {}, `${p.name}，${l.length} 個`), l.map(i => li(i, '', link('變成小步', () => placeSheet(i)))))))));
 }
@@ -456,47 +522,40 @@ function addProjectSheet() {
 function editProjectSheet(p) {
   const n = field({}, p.name), u = field({}, p.url), src = field({ rows: 8, spellcheck: 'false' }, JSON.stringify(p.sources, null, 2));
   sheet(h('h2', {}, '專案設定'), lb('名稱', n), lb('網址', u), !WEB && h('details', { style: 'margin-top:14px' }, h('summary', {}, '資料來源（進階，JSON）'), src), h('div', { class: 'acts', style: 'margin-top:16px' }, btn('存起來', () => { let s; try { s = JSON.parse(src.value || '{}'); } catch { return toast('資料來源的 JSON 格式不對'); } act('PATCH', `/projects/${p.id}`, { name: n.value.trim() || p.name, url: u.value.trim(), sources: s }, '存好了'); }),
-    link('刪除專案', () => { if (confirm(`刪除「${p.name}」？地圖和紀錄都會刪掉，不能復原。`)) { drawer = null; act('DELETE', `/projects/${p.id}`); } })));
+    link('刪除專案', () => { if (confirm(`刪除「${p.name}」？地圖和紀錄都會刪掉，不能復原。`)) act('DELETE', `/projects/${p.id}`); })));
 }
 
 /* ---------- 切換 ---------- */
-const VIEWS = { today: renderToday, map: renderMap, park: renderPark, review: renderReview, set: renderSet, plan: renderPlan, proposal: renderProposal };
+const VIEWS = { project: renderProject, today: renderToday, map: renderMap, park: renderPark, review: renderReview, set: renderSet, plan: renderPlan, proposal: renderProposal };
 function go(v, id) {
   menu(false);
-  if (v === 'project') { drawer = id; if (page.id) page = { v: 'map' }; return render(); }   // 專案從右邊滑出來，原本的頁面留著
-  drawer = null; page = { v, id }; render(); scrollTo(0, 0);
+  if (page.v !== v || page.id !== id) { page = { v, id }; openStop = null; history.pushState(page, '', addr()); }
+  render(); scrollTo(0, 0);
 }
+const addr = () => page.v === 'today' ? './' : `?v=${page.v}${page.id ? `&id=${page.id}` : ''}`;
+// 瀏覽器和手機的「上一頁」回到剛才那一頁，不會整個關掉
+addEventListener('popstate', e => { page = e.state?.v ? e.state : { v: 'today' }; openStop = null; render(); });
 const menu = on => document.body.classList.toggle('menu', on);
 /** 側欄：上面是每天會用的，中間照層級列專案，排隊的收起來。 */
 let showQueue = false;
 function renderSide() {
-  const item = (v, text, n) => h('button', { class: 'nv' + (page.v === v && !drawer ? ' on' : ''), 'aria-current': page.v === v ? 'page' : null, onclick: () => go(v) }, h('span', { class: 'one' }, text), n > 0 && h('span', { class: 'num mu sm' }, n));
-  const proj = p => h('button', { class: 'nv' + (drawer === p.id || page.id === p.id ? ' on' : ''), onclick: () => go('project', p.id) }, h('span', { class: 'one' }, p.name), p.due.kind === 'due' && p.role !== 'parked' ? h('span', { class: 'tag doc' }, '該檢查') : p.proposal && h('span', { class: 'tag doc' }, '有提案'));
+  const item = (v, text, n) => h('button', { class: 'nv' + (page.v === v ? ' on' : ''), 'aria-current': page.v === v ? 'page' : null, onclick: () => go(v) }, h('span', { class: 'one' }, text), n > 0 && h('span', { class: 'num mu sm' }, n));
+  const proj = p => h('button', { class: 'nv' + (page.id === p.id ? ' on' : ''), onclick: () => go('project', p.id) }, h('span', { class: 'one' }, p.name), p.due.kind === 'due' && p.role !== 'parked' ? h('span', { class: 'tag doc' }, '該檢查') : p.proposal && h('span', { class: 'tag doc' }, '有提案'));
   const tier = (name, list) => list.length > 0 && [h('p', { class: 'tn' }, name), list.map(proj)];
   document.getElementById('nav').replaceChildren(...[item('today', '今天'), item('park', '靈感', S.ideas.length), item('map', '所有專案'),
     tier('主推', active().slice(0, 1)), tier('維持', active().slice(1)),
     S.queue.length > 0 && h('details', { open: showQueue, ontoggle: e => { showQueue = e.currentTarget.open; } }, h('summary', { class: 'tn' }, `排隊 ${S.queue.length}`), h('div', { class: 'ql' }, S.queue.map(q => proj(P(q.projectId))))),
     h('button', { class: 'nv mu', onclick: addProjectSheet }, '＋ 新增專案'), h('div', { class: 'end' }, item('review', '這 7 天'), item('set', '設定'))].flat(3).filter(Boolean));
 }
-function renderDrawer(p) {
-  const old = document.querySelector('.drawer'), top = old?.dataset.id === p.id ? old.scrollTop : 0, first = !old;
-  const box = h('aside', { class: 'drawer' + (first ? ' in' : ''), role: 'dialog', 'aria-label': p.name, tabindex: '-1', 'data-id': p.id });
-  box.append(h('div', { class: 'dtop' }, btn('關閉', closeDrawer, 'o s')));
-  renderProject(box, p);
-  document.getElementById('drawer').replaceChildren(h('div', { class: 'dbg', onclick: closeDrawer }), box);
-  box.scrollTop = top; if (first) box.focus();
-}
-function closeDrawer() { drawer = null; openStop = null; render(); }
 function render() {
   close();
   if (!S) return;
   const p = page.id && P(page.id);
   if ((page.id && !p) || (page.v === 'proposal' && !p.proposal)) page = { v: 'map' };
-  if (drawer && !P(drawer)) drawer = null;
+  history.replaceState(page, '', addr());
   const root = document.getElementById('app'); root.replaceChildren();
   VIEWS[page.v](root, p);
   renderSide();
-  if (drawer) renderDrawer(P(drawer)); else document.getElementById('drawer').replaceChildren();
 }
 document.querySelectorAll('[data-idea]').forEach(b => b.addEventListener('click', () => { if (S) { menu(false); ideaSheet(); } }));
 document.getElementById('burger').addEventListener('click', () => menu(true));
@@ -508,12 +567,22 @@ addEventListener('beforeinstallprompt', e => { e.preventDefault(); install = e; 
 addEventListener('appinstalled', () => { installBtn.classList.add('hidden'); toast('裝好了，之後從開始選單打開「步步」'); });
 installBtn.addEventListener('click', () => { install?.prompt(); install = null; installBtn.classList.add('hidden'); });
 addEventListener('keydown', e => {
-  if (e.key === 'Escape') { if (document.getElementById('sheet')) close(); else if (document.body.classList.contains('menu')) menu(false); else if (drawer) closeDrawer(); }
+  if (e.key === 'Escape') { if (document.getElementById('sheet')) close(); else if (document.body.classList.contains('menu')) menu(false); }
   // 任何一頁按 N 都能記靈感
   if (e.key.toLowerCase() === 'n' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && S && !document.getElementById('sheet') && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) { e.preventDefault(); ideaSheet(); }
 });
 // 回到視窗時更新；正在填東西就不要動它（選檔案關掉視窗也會觸發 focus）
-addEventListener('focus', () => { if (!document.getElementById('sheet') && !['plan', 'proposal'].includes(page.v) && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName)) refresh().catch(() => {}); });
+const idle = () => !document.getElementById('sheet') && !['plan', 'proposal'].includes(page.v) && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName);
+// 視窗開著不關，也要換得到新版：回到視窗時問一次，有新版而且沒在填東西就重新載入
+const sw = navigator.serviceWorker;
+let outdated = false;
+if (sw?.controller) sw.addEventListener('controllerchange', () => { outdated = true; if (idle()) location.reload(); });
+addEventListener('focus', () => {
+  if (!idle()) return;
+  if (outdated) return location.reload();
+  sw?.getRegistration().then(r => r?.update()).catch(() => {});
+  refresh().catch(() => {});
+});
 refresh().then(() => { if (qs.get('v') === 'idea') ideaSheet(); }).catch(() => {
   document.getElementById('app').replaceChildren(WEB ? h('section', { class: 'card' }, h('h2', {}, '打不開步步'), h('p', { style: 'margin:8px 0 16px' }, '可能是瀏覽器太舊，或無痕模式不讓網頁存資料。換一般模式再試一次。'), btn('再試一次', () => location.reload())) : h('section', { class: 'card' }, h('h2', {}, '步步還沒啟動'), h('p', { style: 'margin:8px 0 16px' }, '在終端機執行 ', h('code', {}, 'node bin/bubu.js start'), '，再回來按一次。'), btn('再試一次', () => location.reload())));
 });

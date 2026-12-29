@@ -8,8 +8,15 @@ export class Bubu {
   store: Store;
   constructor(store: Store) { this.store = store; }
 
+  /** 路上有專案，就一定有一個主推（停車或刪掉主推之後，由下一個補上）。 */
+  private ensureMain() {
+    const on = activeProjects(this.store.projects());
+    if (on.length && on[0].role !== 'main') this.store.updateProject(on[0].id, { role: 'main' });
+  }
+
   /** 儀表板要的全部資料。 */
   overview(t = today()) {
+    this.ensureMain();
     const s = this.store.snapshot();
     const days = last7(t);
     const day = this.dayPlan(t);
@@ -114,12 +121,14 @@ export class Bubu {
     });
   }
 
-  /** 新網站的靈感變成專案：有位子就先試做 7 天，沒有就去排隊。 */
-  tryIdea(ideaId: string) {
+  /** 新網站的靈感變成專案：有位子就先試做 7 天，沒有就排第一個。swap：換掉路上的哪一個。 */
+  tryIdea(ideaId: string, o: { name?: string; swap?: string } = {}) {
     const i = this.store.idea(ideaId); if (!i) throw new Error('找不到靈感');
     return this.store.tx(() => {
-      const p = this.addProject({ name: i.text });
-      if (p.role !== 'parked') this.startTrial(p.id);
+      if (o.swap) { this.park(o.swap, addDays(today(), 30), `先換「${o.name || i.text}」上來做`); this.ensureMain(); }
+      const p = this.addProject({ name: o.name || i.text });
+      if (p.role !== 'parked') this.startTrial(p.id); else this.queueFirst(p.id); // 說了確定要做，就排第一個
+      if (p.name !== i.text) this.store.updateProject(p.id, { planDoc: i.text }); // 改了名字，原本寫的還留著給 AI 規劃用
       this.store.deleteIdea(ideaId);
       return this.store.project(p.id)!;
     });

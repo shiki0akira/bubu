@@ -46,7 +46,7 @@ export function routes(b: Bubu, ask: Ask, sync: () => unknown): Array<[string, R
     ['POST', /^\/api\/ideas\/([\w-]+)\/to-step$/, (x, [iid]) => { b.ideaToStep(iid, x?.after); return true; }],
     // 只給建議，要排哪裡由使用者按
     ['POST', /^\/api\/ideas\/([\w-]+)\/place$/, (_, [iid]) => suggestPlace(b, ask, iid)],
-    ['POST', /^\/api\/ideas\/([\w-]+)\/to-project$/, (_, [iid]) => b.tryIdea(iid)],
+    ['POST', /^\/api\/ideas\/([\w-]+)\/to-project$/, (x, [iid]) => b.tryIdea(iid, { name: x?.name ? String(x.name).trim() : undefined, swap: x?.swap ? String(x.swap) : undefined })],
     ['DELETE', /^\/api\/ideas\/([\w-]+)$/, (_, [iid]) => { s.deleteIdea(iid); return true; }],
   ];
 }

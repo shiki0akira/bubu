@@ -1,0 +1,32 @@
+{
+  "name": "bubu",
+  "version": "0.1.0",
+  "description": "步步：一人開發者的多專案地圖。自動從 Notion、Git、GA 抓出推進，每天給你一小步。",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "bubu": "bin/bubu.js"
+  },
+  "engines": {
+    "node": ">=23.6"
+  },
+  "scripts": {
+    "start": "node bin/bubu.js start",
+    "sync": "node bin/bubu.js sync",
+    "brief": "node bin/bubu.js brief",
+    "mcp": "node bin/bubu.js mcp",
+    "build:web": "node web/build.mjs",
+    "test": "node --test --disable-warning=ExperimentalWarning \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.28.2",
+    "sql.js": "^1.17.0",
+    "typescript": "^5.9.0"
+  }
+}

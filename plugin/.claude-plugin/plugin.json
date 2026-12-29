@@ -1,0 +1,12 @@
+{
+  "name": "bubu",
+  "version": "0.1.0",
+  "description": "步步：一人開發者的多專案地圖。每天給你一小步，自動記下推進，點子先停車。",
+  "license": "MIT",
+  "mcpServers": {
+    "bubu": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/../bin/bubu.js", "mcp"]
+    }
+  }
+}

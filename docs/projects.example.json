@@ -1,0 +1,21 @@
+[
+  {
+    "name": "我的網站",
+    "url": "https://example.com",
+    "stage": 4,
+    "role": "main",
+    "sources": {
+      "git": { "path": "C:/code/my-site", "backlog": "BACKLOG.md" },
+      "notion": { "workspace": "my-site", "database": "<資料庫 id>", "titleProp": "任務", "statusProp": "狀態", "doneValues": ["完成"], "todoValues": ["未開始", "進行中"], "dateProp": "期間" },
+      "ga4": { "property": "<GA4 資源 id>" }
+    },
+    "checkpoint": { "title": "1 月瀏覽 1 萬", "due": "2027-01-31", "criteria": ["瀏覽數到 1 萬", "每週發 3 篇"] }
+  },
+  {
+    "name": "副專案",
+    "stage": 1,
+    "role": "keep",
+    "sources": { "git": { "path": "C:/code/side" } },
+    "steps": ["寫首頁標題", "部署到 Vercel"]
+  }
+]

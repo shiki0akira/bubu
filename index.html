@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>步步：我的專案地圖</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500&family=Noto+Sans+TC:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="style.css">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#F4F3F0">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+</head>
+<body>
+<header class="top">
+  <button class="btn o s" id="burger">選單</button><span class="logo">步步</span><button class="btn s" data-idea>＋ 記靈感</button>
+</header>
+<div id="shade"></div>
+<aside class="side" aria-label="選單">
+  <span class="logo">步步</span>
+  <button class="btn" data-idea>＋ 記靈感 <kbd>N</kbd></button>
+  <nav id="nav" aria-label="主選單"></nav>
+  <button class="btn o s hidden" id="install">裝成 App</button>
+</aside>
+<main class="app" id="app"><p class="mu">載入中…</p></main>
+<div id="drawer"></div>
+<div class="toast" id="toast" role="status"></div>
+<script src="web.js"></script>
+<script type="module" src="app.js"></script>
+<script>if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');</script>
+</body>
+</html>

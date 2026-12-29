@@ -1,6 +1,6 @@
 // 步步的 service worker：畫面檔案先存起來，服務沒開時也能打開 App 看到提示。
 // 資料（/api）一律走網路，不快取，避免看到舊的推進。
-const CACHE = 'bubu-v8';
+const CACHE = 'bubu-v9';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon.svg'];
 
 self.addEventListener('install', e => {

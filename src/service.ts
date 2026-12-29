@@ -102,6 +102,18 @@ export class Bubu {
     return this.store.addIdea(text, projectId ?? routeIdea(text, this.store.projects()));
   }
 
+  /** 靈感變成小步。after：排在哪一步後面，null＝下一步就做，沒給＝最後面。 */
+  ideaToStep(ideaId: string, after?: string | null) {
+    const i = this.store.idea(ideaId); if (!i?.projectId) throw new Error('這個靈感沒有掛在專案上');
+    const projectId = i.projectId;
+    return this.store.tx(() => {
+      const ord = after === undefined ? undefined : this.store.ordAfter(projectId, after);
+      const sid = this.store.upsertStep({ projectId, text: i.text, source: 'idea', sourceRef: ideaId, ord });
+      this.store.deleteIdea(ideaId);
+      return sid;
+    });
+  }
+
   /** 新網站的靈感變成專案：有位子就先試做 7 天，沒有就去排隊。 */
   tryIdea(ideaId: string) {
     const i = this.store.idea(ideaId); if (!i) throw new Error('找不到靈感');

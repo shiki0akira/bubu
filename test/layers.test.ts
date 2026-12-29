@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Store } from '../src/store/db.ts';
 import { Bubu } from '../src/service.ts';
-import { sortIdea } from '../src/ai/plan.ts';
+import { sortIdea, suggestPlace } from '../src/ai/plan.ts';
 import { addDays, today } from '../src/core/dates.ts';
 
 const fresh = () => new Bubu(new Store(':memory:'));
@@ -93,4 +93,38 @@ test('今天選的專案停車後就不算在今天裡；舊版存的格式也�
   assert.equal(b.overview().suggestion!.projectId, c.id);
   b.setPicks([a.id, c.id]); b.park(a.id, addDays(today(), 30));
   assert.deepEqual(b.overview().day.items.map(x => x.projectId), [c.id]);
+});
+
+test('靈感變成小步：可以排最前、某一步後面、最後；同步進來的順序不變', () => {
+  const b = fresh();
+  const [p] = add(b, 'BookSwap');
+  const sync = () => ['甲', '乙', '丙'].forEach((t, n) => b.store.upsertStep({ projectId: p.id, text: t, source: 'notion', sourceRef: t, ord: 500 + n }));
+  const order = () => b.store.steps().filter(s => !s.doneDate).map(s => s.text).join('');
+  sync();
+  const yi = b.store.steps().find(s => s.text === '乙')!.id;
+  b.ideaToStep(b.addIdea('前', p.id).id, null);
+  b.ideaToStep(b.addIdea('中', p.id).id, yi);
+  b.ideaToStep(b.addIdea('後', p.id).id);
+  sync();
+  assert.equal(order(), '前甲乙中丙後');
+  assert.equal(b.store.ideas().length, 0);
+  b.store.moveStepFirst(b.store.steps().find(s => s.text === '後')!.id);
+  assert.equal(order(), '後前甲乙中丙');
+  const x = b.addIdea('留', p.id);
+  assert.throws(() => b.ideaToStep(x.id, '不存在'));
+  assert.ok(b.store.idea(x.id), '排失敗時靈感要還在');
+});
+
+test('AI 建議靈感排哪裡：只建議不改資料，亂回就請使用者自己選', async () => {
+  const b = fresh();
+  const [p] = add(b, 'BookSwap');
+  for (const t of ['甲', '乙']) b.store.upsertStep({ projectId: p.id, text: t, source: 'manual' });
+  const i = b.addIdea('想法', p.id), at = (position: unknown) => suggestPlace(b, async () => ({ position, why: '因為' }), i.id);
+  assert.equal((await at(-1)).place, 'keep');
+  assert.equal((await at(0)).place, 'first');
+  assert.deepEqual(await at(1), { place: 'after', after: b.store.steps()[0].id, why: '因為' });
+  assert.equal((await at(2)).place, 'last');
+  for (const bad of [3, -2, 1.5, '1', undefined]) await assert.rejects(at(bad));
+  assert.equal(b.store.steps().length, 2);
+  assert.ok(b.store.idea(i.id));
 });

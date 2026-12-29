@@ -2,7 +2,7 @@
 import type { Bubu } from '../service.ts';
 import { today } from '../core/dates.ts';
 import type { Ask } from '../ai/claude.ts';
-import { listDocs, mapSchema, proposeMap, proposeUnstuck, readDocs, sortIdea } from '../ai/plan.ts';
+import { listDocs, mapSchema, proposeMap, proposeUnstuck, readDocs, sortIdea, suggestPlace } from '../ai/plan.ts';
 
 type Handler = (body: any, params: string[]) => unknown | Promise<unknown>;
 
@@ -34,6 +34,7 @@ export function routes(b: Bubu, ask: Ask, sync: () => unknown): Array<[string, R
     ['POST', /^\/api\/steps$/, (x) => s.upsertStep({ projectId: req(x.projectId), text: req(x.text), source: 'manual' })],
     ['POST', /^\/api\/steps\/([\w-]+)\/done$/, (_, [sid]) => s.completeStep(sid)],
     ['POST', /^\/api\/steps\/([\w-]+)\/undo$/, (_, [sid]) => { s.uncompleteStep(sid); return true; }],
+    ['POST', /^\/api\/steps\/([\w-]+)\/first$/, (_, [sid]) => { s.moveStepFirst(sid); return true; }],
     ['DELETE', /^\/api\/steps\/([\w-]+)$/, (_, [sid]) => { s.deleteStep(sid); return true; }],
     ['POST', /^\/api\/progress$/, (x) => s.addProgress({ projectId: req(x.projectId), date: today(), text: req(x.text), source: 'manual' })],
     ['POST', /^\/api\/progress\/([\w-]+)\/confirm$/, (_, [id]) => { s.confirmProgress(id); return true; }],
@@ -42,10 +43,9 @@ export function routes(b: Bubu, ask: Ask, sync: () => unknown): Array<[string, R
     ['POST', /^\/api\/ideas\/([\w-]+)\/sort$/, async (_, [iid]) => ({ projectId: await sortIdea(b, ask, iid) })],
     ['PATCH', /^\/api\/ideas\/([\w-]+)$/, (x, [iid]) => { s.moveIdea(iid, x.projectId || null); return true; }],
     ['POST', /^\/api\/projects\/([\w-]+)\/first$/, (_, [pid]) => { b.queueFirst(pid); return true; }],
-    ['POST', /^\/api\/ideas\/([\w-]+)\/to-step$/, (_, [iid]) => {
-      const i = s.idea(iid); if (!i?.projectId) throw new Error('這個點子沒有掛在專案上');
-      s.upsertStep({ projectId: i.projectId, text: i.text, source: 'idea', sourceRef: iid }); s.deleteIdea(iid); return true;
-    }],
+    ['POST', /^\/api\/ideas\/([\w-]+)\/to-step$/, (x, [iid]) => { b.ideaToStep(iid, x?.after); return true; }],
+    // 只給建議，要排哪裡由使用者按
+    ['POST', /^\/api\/ideas\/([\w-]+)\/place$/, (_, [iid]) => suggestPlace(b, ask, iid)],
     ['POST', /^\/api\/ideas\/([\w-]+)\/to-project$/, (_, [iid]) => b.tryIdea(iid)],
     ['DELETE', /^\/api\/ideas\/([\w-]+)$/, (_, [iid]) => { s.deleteIdea(iid); return true; }],
   ];

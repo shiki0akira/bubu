@@ -165,6 +165,18 @@ export class Store {
     this.run('UPDATE steps SET note=? WHERE id=?', note, sid);
     return sid;
   }
+  /** 排在某一步後面會用到的順序；null＝最前面。取中間值，不動 Notion、BACKLOG 同步進來的順序。 */
+  ordAfter(projectId: string, after: string | null): number {
+    const list = this.steps().filter(s => s.projectId === projectId && !s.doneDate);
+    const k = after === null ? -1 : list.findIndex(s => s.id === after);
+    if (after !== null && k < 0) throw new Error('找不到要排在後面的那一步，重新選一次');
+    const a = list[k]?.ord, z = list[k + 1]?.ord;
+    return a === undefined ? (z ?? 1) - 1 : z === undefined ? a + 1 : (a + z) / 2;
+  }
+  moveStepFirst(sid: string) {
+    const r = this.get('SELECT project_id FROM steps WHERE id=?', sid); if (!r) throw new Error('找不到步驟');
+    this.run('UPDATE steps SET ord=? WHERE id=?', this.ordAfter(r.project_id, null), sid);
+  }
   clearAiSteps(projectId: string) { this.run("DELETE FROM steps WHERE project_id=? AND source='ai' AND done_date IS NULL", projectId); }
   completeStep(sid: string, date = today()): Step {
     const r = this.get('SELECT * FROM steps WHERE id=?', sid); if (!r) throw new Error('找不到步驟');

@@ -249,8 +249,9 @@ function renderProject(root, p) {
 
   const todo = p.steps.filter(s => !s.doneDate), inp = field({ placeholder: '加一小步', onkeydown: e => { if (e.key === 'Enter' && !e.isComposing) add(); } });
   const add = () => { const t = inp.value.trim(); if (t) act('POST', '/steps', { projectId: p.id, text: t }); };
+  const own = s => ['manual', 'idea', 'ai'].includes(s.source);
   const stepRow = s => h('div', { class: 'li' }, h('button', { class: 'box', 'aria-label': `完成：${s.text}`, onclick: () => act('POST', `/steps/${s.id}/done`, null, '記下了，又前進一步') }), h('div', { class: 'g' }, s.text, s.note && h('div', { class: 'mu sm' }, s.note)),
-    ['manual', 'idea', 'ai'].includes(s.source) ? link('刪掉', () => act('DELETE', `/steps/${s.id}`)) : h('span', { class: 'tag' }, s.source === 'backlog' ? 'BACKLOG' : 'Notion'));
+    own(s) && s !== todo[0] && link('先做', () => act('POST', `/steps/${s.id}/first`, null, '排到最前面了')), own(s) ? link('刪掉', () => act('DELETE', `/steps/${s.id}`)) : h('span', { class: 'tag' }, s.source === 'backlog' ? 'BACKLOG' : 'Notion'));
   const steps = h('section', { class: 'card' }, h('div', { class: 'row' }, h('h2', {}, '小步'), link('我卡住了', () => stuckSheet(p, todo[0]))), todo.slice(0, 5).map(stepRow), !todo.length && h('p', { class: 'mu', style: 'margin-top:8px' }, '還沒有小步'),
     todo.length > 5 && h('details', { style: 'margin-top:10px' }, h('summary', {}, `還有 ${todo.length - 5} 個`), todo.slice(5).map(stepRow)), h('div', { class: 'inline' }, inp, btn('加', add, 'o')));
 
@@ -344,7 +345,7 @@ function decideSheet(p) {
     opt('先停車', '這陣子不推它，訂一天回來看', () => [h('div', { class: 'acts' }, btn('選回來看的日子', () => parkSheet(p, true)))]));
   sheet(h('h2', {}, cp.title), h('p', { style: 'margin-top:6px' }, `你訂的標準做到 ${ok} / ${cp.criteria.length}，最近 7 天動了 ${p.activeDays} 天。`), ok < cp.criteria.length && h('p', { class: 'mu sm' }, '還沒全做到也沒關係，這是用來決定下一步的資訊。'),
     h('p', { class: 'hint' }, p.activeDays >= 3 ? '這週一直有在往前，可以繼續走。' : p.activeDays ? '有動，但不多。縮小範圍再試一次，也是一種往前。' : '這週都沒動。先停車也沒關係，把位子讓給下一個。'), box, form,
-    ideas.length > 0 && h('details', { style: 'margin-top:16px' }, h('summary', {}, `這段時間想到的 ${ideas.length} 個靈感`), ideas.map(i => h('div', { class: 'li sm' }, h('span', { class: 'g' }, i.text), link('變成小步', async e => { const el = e.target; await api('POST', `/ideas/${i.id}/to-step`).then(() => { el.replaceWith('加進小步了'); S.ideas = S.ideas.filter(x => x.id !== i.id); }, er => toast(er.message)); })))));
+    ideas.length > 0 && h('details', { style: 'margin-top:16px' }, h('summary', {}, `這段時間想到的 ${ideas.length} 個靈感`), ideas.map(i => h('div', { class: 'li sm' }, h('span', { class: 'g' }, i.text), ...[['下一步就做', { after: null }], ['排最後', {}]].map(([t, body]) => link(t, async e => { const li = e.target.parentNode; await api('POST', `/ideas/${i.id}/to-step`, body).then(() => { li.querySelectorAll('button').forEach(x => x.remove()); li.append('加進小步了'); S.ideas = S.ideas.filter(x => x.id !== i.id); }, er => toast(er.message)); }))))));
 }
 function cpEditSheet(p) {
   const cp = p.checkpoint, t = field({ placeholder: '走到哪裡算過關' }, cp?.title), d = field({ type: 'date' }, cp?.due ?? addDays(S.today, 14)), c = field({ rows: 4 }, (cp?.criteria ?? []).map(x => x.t).join('\n'));
@@ -391,6 +392,28 @@ const dropIdea = i => link('放下', () => { if (confirm('刪掉這個靈感？'
 function moveIdea(i, ask) {
   sheet(h('h2', {}, ask ? '記下了。這是哪個專案的？' : '這個靈感放哪裡？'), h('p', { class: 'mu', style: 'margin-top:6px' }, i.text), [[null, '新網站的想法'], ...S.projects.map(p => [p.id, p.name])].filter(([id]) => ask || id !== i.projectId).map(([id, name]) => h('button', { class: 'choice', onclick: () => act('PATCH', `/ideas/${i.id}`, { projectId: id }, ask ? '排好了，先回去做手上的事' : '換好了') }, h('b', {}, name))));
 }
+/** 靈感要排在哪：看它幫不幫得到這一關。AI 只標建議，按了才算。 */
+function placeSheet(i) {
+  const p = P(i.projectId), cp = p.checkpoint, todo = p.steps.filter(s => !s.doneDate);
+  const put = (body, msg) => () => act('POST', `/ideas/${i.id}/to-step`, body, msg);
+  const opt = (t, d, on) => h('button', { class: 'choice', onclick: on }, h('b', {}, t), h('span', {}, d));
+  const o = {
+    first: opt('下一步就做', '它直接幫到這一關', put({ after: null }, '排好了，這是下一步')),
+    last: opt('排在最後面', '有幫助，但不急', put({}, '排在小步的最後面')),
+    keep: opt('這一關先不做', '跟這一關無關，過關時再拿出來看', () => { close(); toast('先留著，過關時再看'); }),
+  };
+  const box = h('div', {}, todo.length ? [o.first, o.last, o.keep] : [o.first, o.keep]), say = h('p', { class: 'mu sm', role: 'status', style: 'margin:12px 0 4px' }, WEB ? '' : '你的 Claude 正在看該排哪裡，也可以直接選。');
+  sheet(h('h2', {}, '做了它，會更接近過關嗎？'), h('p', { style: 'margin-top:6px' }, i.text),
+    cp && h('p', { class: 'mu sm', style: 'margin-top:10px' }, `這一關：${cp.title}。還差：${cp.criteria.filter(c => !c.ok).map(c => c.t).join('、') || '都做到了'}`), say, box);
+  if (WEB) return;
+  api('POST', `/ideas/${i.id}/place`).then(r => {
+    if (!box.isConnected) return;
+    const s = todo.find(x => x.id === r.after), el = r.place === 'after' ? s && opt(`排在「${s.text}」後面`, '', put({ after: s.id }, '排好了')) : o[r.place] ?? o.first;
+    if (!el) return say.replaceChildren('你自己選就好。');
+    el.classList.add('on'); el.querySelector('b').append('（建議）'); el.querySelector('span').textContent = r.why; box.prepend(el);
+    say.replaceChildren('Claude 的建議排在最上面，要不要照做由你決定。');
+  }).catch(e => say.replaceChildren(e.message + ' 你也可以直接選。'));
+}
 /** 清單太長就先收起來。 */
 const few = (list, n, row) => [list.slice(0, n).map(row), list.length > n && h('details', { style: 'margin-top:10px' }, h('summary', {}, `還有 ${list.length - n} 個`), list.slice(n).map(row))];
 function renderPark(root) {
@@ -401,7 +424,7 @@ function renderPark(root) {
     h('section', { class: 'card' }, h('h2', {}, '新網站的靈感'), h('p', { class: 'mu sm', style: 'margin-top:4px' }, '先放 3 天。到時候還想做，再試 7 天看看。'), !fresh.length && h('p', { class: 'mu', style: 'margin-top:10px' }, '還沒有'),
       few(fresh, 5, i => i.ready > S.today ? li(i, `${md(i.ready)} 再看`) : li(i, `${md(i.created)} 想到的`, btn(active().length < S.maxActive ? '試 7 天' : '去排隊', () => act('POST', `/ideas/${i.id}/to-project`, null, active().length < S.maxActive ? '開始試，7 天後決定要不要繼續' : '排進隊伍了'), 'o s')))),
     h('section', { class: 'card' }, h('h2', {}, '專案裡的靈感'), h('p', { class: 'mu sm', style: 'margin-top:4px' }, '過關的時候會拿出來，現在不用處理。'), !groups.length && h('p', { class: 'mu', style: 'margin-top:10px' }, '還沒有'),
-      groups.map(([p, l]) => h('details', { style: 'margin-top:12px' }, h('summary', {}, `${p.name}，${l.length} 個`), l.map(i => li(i, '', link('變成小步', () => act('POST', `/ideas/${i.id}/to-step`, null, '排在小步的最後面')))))))));
+      groups.map(([p, l]) => h('details', { style: 'margin-top:12px' }, h('summary', {}, `${p.name}，${l.length} 個`), l.map(i => li(i, '', link('變成小步', () => placeSheet(i)))))))));
 }
 
 /* ---------- 回顧、設定 ---------- */
